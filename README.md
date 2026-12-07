@@ -10,6 +10,12 @@ Classifying fetal brain MRI scans as **neurotypical** or **spina bifida** with a
 
 ## Approach
 
+**Methods in the reference papers**  
+- *Subbarao et al. (2025)* segment the ventricles with nnU-Net on FeTA, pick 2D slices around the deep grey matter, and classify ventriculomegaly severity with 2D ImageNet-pretrained CNNs (EfficientNet-B0 best, accuracy 0.87).
+- *Asma-ull et al. (2026)* review 26 deep learning studies on fetal/infant brain age: mostly 2D CNNs/ResNets on small private datasets, with attention or Grad-CAM maps used only in a few.
+
+**Our method**  
+
 | Topic | Choice |
 |-------|--------|
 | Model | 3D ResNet-18, pretrained (MedicalNet / MONAI), fine-tuned on whole volumes |
@@ -22,6 +28,8 @@ The architecture comes from MONAI (`monai.networks.nets.resnet18`) and the weigh
 - Weights: <https://github.com/Tencent/MedicalNet> or Hugging Face (`TencentMedicalNet/MedicalNet-Resnet18`)
 - Loading: MONAI ≥ 1.3 can download them via `resnet18(pretrained=True, spatial_dims=3, n_input_channels=1, ...)`; otherwise load `resnet_18_23dataset.pth` manually.
 - MedicalNet was not trained on fetal brains, so the whole network is fine-tuned. A randomly initialised 3D ResNet-18 serves as a comparison to show how much pretraining helps.
+
+
 
 **Expected regions**  
 Spina bifida almost always comes with the Chiari II malformation (small posterior fossa, cerebellum and brainstem pushed down, enlarged ventricles). A model that learned the real pathology should focus on the **cerebellum, brainstem and ventricles**.

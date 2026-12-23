@@ -17,6 +17,7 @@ import torch
 from monai.data import DataLoader, Dataset
 from monai.transforms import (
     Compose,
+    CropForegroundd,
     EnsureChannelFirstd,
     EnsureTyped,
     LoadImaged,
@@ -99,7 +100,7 @@ def get_deterministic_preprocess_transforms(
     Deterministic preprocessing pipeline (shared across train / val / test):
     - Reorient to canonical RAS+ coordinate space
     - Resample to isotropic 1.0 mm spacing (bilinear for T2w, nearest-neighbor for dseg)
-    - Center crop or zero-pad to 128 x 128 x 128
+    - Crop to the brain bounding box (dseg > 0), then center crop or zero-pad to 128 x 128 x 128
     - Mask brain (dseg > 0) + clip 0.5-99.5th percentiles + Z-score within brain mask
     """
     return Compose(
@@ -112,6 +113,7 @@ def get_deterministic_preprocess_transforms(
                 pixdim=target_spacing,
                 mode=("bilinear", "nearest"),
             ),
+            CropForegroundd(keys=["image", "seg"], source_key="seg", margin=2),
             ResizeWithPadOrCropd(
                 keys=["image", "seg"],
                 spatial_size=spatial_size,
@@ -179,7 +181,7 @@ def preprocess_and_save_dataset(
     preprocessed_rows: List[Dict] = []
 
     for idx, row in df.iterrows():
-        sub_id = row["subject_id"]
+        sub_id = row["participant_id"]
         sample = pre_transforms({"image": row["t2w_path"], "seg": row["dseg_path"]})
 
         img_np = sample["image"].squeeze(0).numpy().astype(np.float32)  # (128, 128, 128)
@@ -266,7 +268,7 @@ def visualize_preprocessing_and_augmentation(sample_row: pd.Series, outputs_dir:
         axes[1, col_idx].axis("off")
 
     plt.suptitle(
-        f"128³ Preprocessing & Augmentation Check: {sample_row['subject_id']} "
+        f"128³ Preprocessing & Augmentation Check: {sample_row['participant_id']} "
         f"({sample_row['class_name']}, GA={sample_row['ga_weeks']}w)",
         fontsize=12,
     )
@@ -302,7 +304,7 @@ def create_dataloaders_for_fold(
             "seg": r["preprocessed_dseg_path"],
             "label": int(r["label"]),
             "ga": float(r["ga_weeks"]),
-            "subject_id": r["subject_id"],
+            "participant_id": r["participant_id"],
         }
         for _, r in train_df.iterrows()
     ]
@@ -312,7 +314,7 @@ def create_dataloaders_for_fold(
             "seg": r["preprocessed_dseg_path"],
             "label": int(r["label"]),
             "ga": float(r["ga_weeks"]),
-            "subject_id": r["subject_id"],
+            "participant_id": r["participant_id"],
         }
         for _, r in val_df.iterrows()
     ]

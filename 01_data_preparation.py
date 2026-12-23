@@ -63,7 +63,7 @@ def infer_surgery_status(row: pd.Series, class_name: str, extra_map: dict[str, s
     if class_name == "neurotypical":
         return "not_applicable"
 
-    sub_id = str(row["subject_id"]).strip()
+    sub_id = str(row["participant_id"]).strip()
     if sub_id in extra_map:
         return extra_map[sub_id]
 
@@ -77,7 +77,7 @@ def infer_surgery_status(row: pd.Series, class_name: str, extra_map: dict[str, s
 
 def load_optional_surgery_metadata(bids_root: Path, override_csv: Optional[Path]) -> dict[str, str]:
     """
-    Loads surgery status from an optional CSV (columns: subject_id, surgery_status)
+    Loads surgery status from an optional CSV (columns: participant_id, surgery_status)
     or scans supplementary tables inside documentation/.
     """
     mapping: dict[str, str] = {}
@@ -107,25 +107,25 @@ def load_optional_surgery_metadata(bids_root: Path, override_csv: Optional[Path]
     if override_csv and override_csv.exists():
         df_ext = pd.read_csv(override_csv)
         for _, r in df_ext.iterrows():
-            sid = str(r["subject_id"]).strip()
+            sid = str(r["participant_id"]).strip()
             mapping[sid] = str(r["surgery_status"]).strip().lower()
 
     return mapping
 
 
-def find_subject_files(bids_root: Path, subject_id: str) -> tuple[Optional[Path], Optional[Path], str]:
+def find_subject_files(bids_root: Path, participant_id: str) -> tuple[Optional[Path], Optional[Path], str]:
     """Finds T2w and dseg NIfTI paths for a subject (supports both rec-mial and rec-irtk)."""
-    anat_dir = bids_root / subject_id / "anat"
+    anat_dir = bids_root / participant_id / "anat"
     if not anat_dir.exists():
         return None, None, "missing"
 
-    t2w_matches = sorted(anat_dir.glob(f"{subject_id}_rec-*_T2w.nii.gz"))
+    t2w_matches = sorted(anat_dir.glob(f"{participant_id}_rec-*_T2w.nii.gz"))
     if not t2w_matches:
-        t2w_matches = sorted(anat_dir.glob(f"{subject_id}*_T2w.nii.gz"))
+        t2w_matches = sorted(anat_dir.glob(f"{participant_id}*_T2w.nii.gz"))
 
-    dseg_matches = sorted(anat_dir.glob(f"{subject_id}_rec-*_dseg.nii.gz"))
+    dseg_matches = sorted(anat_dir.glob(f"{participant_id}_rec-*_dseg.nii.gz"))
     if not dseg_matches:
-        dseg_matches = sorted(anat_dir.glob(f"{subject_id}*_dseg.nii.gz"))
+        dseg_matches = sorted(anat_dir.glob(f"{participant_id}*_dseg.nii.gz"))
 
     t2w_path = t2w_matches[0] if t2w_matches else None
     dseg_path = dseg_matches[0] if dseg_matches else None
@@ -350,17 +350,17 @@ def build_cohort_table(
             continue  # Exclude non-target pathologies (e.g. isolated ventriculomegaly, ACC)
 
         label, class_name = parsed
-        subject_id = str(row[id_col]).strip()
-        if not subject_id.startswith("sub-"):
-            subject_id = f"sub-{int(subject_id):03d}"
+        participant_id = str(row[id_col]).strip()
+        if not participant_id.startswith("sub-"):
+            participant_id = f"sub-{int(participant_id):03d}"
 
         ga_weeks = float(str(row[ga_col]).replace(",", "."))
         surgery_status = infer_surgery_status(row, class_name, extra_surgery_map)
-        t2w_path, dseg_path, rec_method = find_subject_files(bids_root, subject_id)
+        t2w_path, dseg_path, rec_method = find_subject_files(bids_root, participant_id)
         qc = check_image_quality(t2w_path, dseg_path)
 
         records.append({
-            "subject_id": subject_id,
+            "participant_id": participant_id,
             "label": label,
             "class_name": class_name,
             "ga_weeks": ga_weeks,
@@ -371,7 +371,7 @@ def build_cohort_table(
             **qc,
         })
 
-    cohort_df = pd.DataFrame(records).sort_values("subject_id").reset_index(drop=True)
+    cohort_df = pd.DataFrame(records).sort_values("participant_id").reset_index(drop=True)
 
     n_nt = int((cohort_df["label"] == 0).sum())
     n_sb = int((cohort_df["label"] == 1).sum())
@@ -380,7 +380,7 @@ def build_cohort_table(
         n_unk = int((cohort_df["surgery_status"] == "unknown").sum())
         print(
             f"[WARNING] {n_unk} spina bifida subjects have surgery_status='unknown'. "
-            "Pass --surgery_csv (columns: subject_id,surgery_status) from Payette et al. (2021) if available."
+            "Pass --surgery_csv (columns: participant_id,surgery_status) from Payette et al. (2021) if available."
         )
 
     processed_dir.mkdir(parents=True, exist_ok=True)
@@ -399,7 +399,7 @@ if __name__ == "__main__":
     parser.add_argument("--raw_dir", type=Path, default=Path("data/raw/feta_2.4"))
     parser.add_argument("--processed_dir", type=Path, default=Path("data/processed"))
     parser.add_argument("--outputs_dir", type=Path, default=Path("outputs"))
-    parser.add_argument("--surgery_csv", type=Path, default=None, help="Optional CSV: subject_id,surgery_status")
+    parser.add_argument("--surgery_csv", type=Path, default=None, help="Optional CSV: participant_id,surgery_status")
     args = parser.parse_args()
 
     build_cohort_table(args.raw_dir, args.processed_dir, args.outputs_dir, args.surgery_csv)

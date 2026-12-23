@@ -61,8 +61,8 @@ Tissue labels: `1` external CSF, `2` cortex, `3` white matter, `4` ventricles, `
 
 **Notes**
 - **Do not commit the data** — the FeTA terms forbid redistribution. Ensure `data/` is listed in `.gitignore`.
-- **Cohort:** uses only the **34 neurotypical** and **36 spina bifida** cases (pre- and post-surgery); other pathologies are excluded.
-- Spina bifida subtype and surgery status may not appear directly in `participants.tsv` — `01_dataset_preparation.py` checks `documentation/` automatically and supports passing an external `--surgery_csv` (e.g. derived from Payette et al., *Sci. Data* 2021).
+- **Cohort:** uses only the **31 neurotypical** and **31 spina bifida** cases (pre- and post-surgery); other pathologies are excluded.
+- Spina bifida subtype and surgery status may not appear directly in `data/raw/feta_2.4` — `01_data_preparation.py` checks `documentation/` automatically and supports passing an external `--surgery_csv` (e.g. derived from Payette et al., *Sci. Data* 2021).
 
 ## Repository structure & usage
 
@@ -74,19 +74,34 @@ Explainable-Deep-Learning-for-Fetal-MRI-Classification/
 │       ├── cohort_table.csv
 │       ├── cohort_preprocessed.csv
 │       └── volumes_128/
-├── outputs/                                # QC figures, summaries & explainability maps
+├── outputs/                                # QC figures, predictions, training curves & explainability maps
 │   ├── cohort_ga_summary.json
 │   ├── qc_ga_distribution.png
-│   └── preprocessing_check.png
-├── 01_dataset_preparation.py               # Task 1: cohort filtering, QC & GA confounder check
-└── 02_preprocessing.py                     # Task 2: 128³ preprocessing & MONAI train augmentations
+│   ├── preprocessing_check.png
+│   ├── predictions/                        # out-of-fold predictions of every model (03, 04)
+│   ├── training_history/                   # learning curves of the CNNs (04)
+│   ├── models/                             # trained CNN weights, ~130 MB each (git-ignored)
+│   ├── explainability/                     # heatmaps (8³) + tissue overlap tables (05)
+│   ├── evaluation_metrics.csv              # (06)
+│   └── per_subject_predictions.csv         # (06)
+├── 01_data_preparation.py                  # Task 1: cohort filtering, QC & GA confounder check
+├── 02_preprocessing.py                     # Task 2: 128³ preprocessing & MONAI train augmentations
+├── 03_baselines.ipynb                      # Task 3: CV folds + logistic-regression baselines
+├── 04_train_cnn.ipynb                      # Task 4: 3D ResNet-18 training (GPU)
+├── 05_explainability.ipynb                 # Task 5: attention maps & Grad-CAM
+├── 06_evaluation.ipynb                     # Task 6: metrics, ROC, confusion matrices
+├── cnn_model.py                            # model definition shared by 04 and 05
+└── requirements.txt
 ```
 
 ### Installation
 
 ```bash
-pip install nibabel numpy pandas scipy matplotlib seaborn monai torch scikit-learn
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 ```
+
+`requirements.txt` pins `torch<2.16` (torch 2.16 removed `torch.jit.interface`, which MONAI 1.6 still uses). **On Google Colab do not install `requirements.txt`**: it would replace Colab's GPU build of torch. The first cell of each notebook detects Colab, mounts Google Drive, changes to the project folder (adjust the path) and installs only `monai` and `huggingface_hub`.
 
 *(Note for Windows users: if Windows Smart App Control blocks `torch` DLLs locally, run the pipeline inside WSL2/Linux)*
 
@@ -94,25 +109,43 @@ pip install nibabel numpy pandas scipy matplotlib seaborn monai torch scikit-lea
 
 **1. Cohort preparation & quality control**
 ```bash
-python 01_dataset_preparation.py --raw_dir data/raw/feta_2.4
+python 01_data_preparation.py --raw_dir data/raw/feta_2.4
 ```
-- Resolves the BIDS root (`feta_2.4/feta_2.4/`), filters to **34 neurotypical** (`label=0`) and **36 spina bifida** (`label=1`) subjects, handles both `rec-mial` and `rec-irtk` files, checks image integrity/SNR/brain volume, runs Mann-Whitney U / Welch's t / KS tests on gestational age, and outputs `data/processed/cohort_table.csv` + `outputs/qc_ga_distribution.png`.
+- Resolves the BIDS root (`data/raw/feta_2.4`), filters to **31 neurotypical** (`label=0`) and **31 spina bifida** (`label=1`) subjects, handles both `rec-mial` and `rec-irtk` files, checks image integrity/SNR/brain volume, runs Mann-Whitney U / Welch's t / KS tests on gestational age, and outputs `data/processed/cohort_table.csv` + `outputs/qc_ga_distribution.png`.
 
 **2. 3D volume preprocessing (`128³`)**
 ```bash
 python 02_preprocessing.py --cohort_csv data/processed/cohort_table.csv
 ```
-- Normalizes file paths across Windows/Linux, reorients `T2w` and `dseg` to canonical **RAS+**, resamples to isotropic `1.0 × 1.0 × 1.0 mm³` (bilinear for `T2w`, nearest-neighbor for `dseg`), center-crops/zero-pads to `128 × 128 × 128`, masks background (`dseg == 0`), clips intensities to the `0.5–99.5th` percentiles within the brain mask, and applies brain-masked Z-score normalization.
+- Normalizes file paths across Windows/Linux, reorients `T2w` and `dseg` to canonical **RAS+**, resamples to isotropic `1.0 × 1.0 × 1.0 mm³` (bilinear for `T2w`, nearest-neighbor for `dseg`), crops to the brain bounding box and center-crops/zero-pads to `128 × 128 × 128`, masks background (`dseg == 0`), clips intensities to the `0.5–99.5th` percentiles within the brain mask, and applies brain-masked Z-score normalization.
 - Saves standardized NIfTI volumes to `data/processed/volumes_128/`, writes `data/processed/cohort_preprocessed.csv` with cross-platform POSIX paths, and provides on-the-fly MONAI training augmentations (`RandFlipd`, `RandAffined`, intensity/contrast/noise jitter) for cross-validation.
+
+**Steps 3–6 (Jupyter notebooks)**: run them in order from the project root (`jupyter notebook`, PyCharm or Colab: *Run all*). Each notebook saves its results to `data/processed/` or `outputs/` and shows them in the cell outputs, with short explanations and comments on the results.
+
+**3. Baselines** (`03_baselines.ipynb`, CPU, < 1 min)
+- Creates one stratified 5-fold split (by class and reconstruction method) in `data/processed/cv_folds.csv`; every later model uses these folds.
+- Measures the 7 tissue volumes from the segmentations and fits logistic regression on gestational age alone (confounder check) and on the tissue volumes. Out-of-fold predictions -> `outputs/predictions/baseline_*.csv`.
+
+**4. CNN training** (`04_train_cnn.ipynb`, GPU, ~45 min per version on a Colab T4)
+- 3D ResNet-18 (`cnn_model.py`) in four versions: MedicalNet-pretrained or random initialisation, each with average pooling or a built-in attention pooling layer (`*_att`). One seed, 40 epochs, AdamW + cosine LR, augmentation from `02_preprocessing.py`, no early stopping (the held-out fold is the test set).
+- Saves out-of-fold predictions, learning curves (`outputs/training_history/`) and the 5 fold models per version (`outputs/models/`). Finished folds are skipped, so an interrupted run can be restarted. `CONFIGS_TO_RUN` selects the versions.
+
+**5. Explainability** (`05_explainability.ipynb`, CPU, ~4 min per version)
+- Part A (needs `outputs/models/`): Grad-CAM for all versions and the attention maps of the `*_att` versions, each subject explained by the model of the fold where it was held out. Saves 8³ maps and per-subject tables to `outputs/explainability/`; skipped for versions whose results exist.
+- Part B (needs only `outputs/explainability/`): enrichment of the heatmaps in each of the 7 tissues, attention vs Grad-CAM agreement (Spearman, top-10 % Dice) and axial/coronal/sagittal overlays (`show(participant_id, config)`).
+
+**6. Evaluation** (`06_evaluation.ipynb`, CPU, < 1 min)
+- ROC-AUC with bootstrap 95 % CI and per-fold spread, sensitivity, specificity, accuracy, F1, ROC curves and confusion matrices for all models on the same out-of-fold predictions.
+- Saves `outputs/evaluation_metrics.csv` and `outputs/per_subject_predictions.csv` (prediction and correctness per subject with GA, reconstruction method and surgery status, the input for step 7).
 
 ## Plan
 
-- [x] **1. Dataset preparation** — built `01_dataset_preparation.py` to generate the cohort table (`subject_id`, `label`, `ga_weeks`, `surgery_status`, `rec_method`), verify image/mask quality (SNR, brain volume, label completeness), and test GA distribution differences across classes.
+- [x] **1. Dataset preparation** — built `01_data_preparation.py` to generate the cohort table (`subject_id`, `label`, `ga_weeks`, `surgery_status`, `rec_method`), verify image/mask quality (SNR, brain volume, label completeness), and test GA distribution differences across classes.
 - [x] **2. Preprocessing** — built `02_preprocessing.py` for RAS+ reorientation, `1.0 mm³` isotropic resampling, brain masking, `128³` crop/pad, brain-masked `0.5–99.5th` percentile clipping + Z-score normalization, and leak-free on-the-fly MONAI training augmentations.
-- [ ] **3. Baselines** — logistic regression on GA alone (confounder check) and on 7-tissue volumes from `dseg` using shared stratified 5-fold CV splits.
-- [ ] **4. Main model** — 3D ResNet-18 (MedicalNet pretrained vs random init) with and without a built-in attention module; stratified 5-fold cross-validation repeated with 3 seeds on identical folds.
-- [ ] **5. Explainability** — attention maps and 3D Grad-CAM overlaid on MRI (axial, coronal, sagittal); quantify heatmap overlap with each of the 7 tissue labels and measure attention vs Grad-CAM agreement.
-- [ ] **6. Evaluation** — sensitivity, specificity, F1, ROC-AUC, confusion matrices, and qualitative/quantitative comparison of heatmaps for correctly vs incorrectly classified cases.
+- [x] **3. Baselines** — `03_baselines.ipynb`: logistic regression on GA alone (confounder check) and on 7-tissue volumes from `dseg` using shared stratified 5-fold CV splits.
+- [x] **4. Main model** — `04_train_cnn.ipynb`: 3D ResNet-18 (MedicalNet pretrained vs random init) with and without a built-in attention module; stratified 5-fold cross-validation on identical folds, one seed per version (training time on Colab).
+- [x] **5. Explainability** — `05_explainability.ipynb`: attention maps and 3D Grad-CAM overlaid on MRI (axial, coronal, sagittal); quantify heatmap overlap with each of the 7 tissue labels and measure attention vs Grad-CAM agreement.
+- [x] **6. Evaluation** — `06_evaluation.ipynb` (metrics, ROC, confusion matrices, per-subject predictions) and `05_explainability.ipynb` (heatmaps of correctly vs incorrectly classified cases): sensitivity, specificity, F1, ROC-AUC, confusion matrices, and qualitative/quantitative comparison of heatmaps for correctly vs incorrectly classified cases.
 - [ ] **7. Confounders and discussion** — compare against the GA-only baseline, stratify performance within GA ranges and by pre-/post-surgery status, and assess anatomical plausibility vs shortcut learning.
 
 ## Expected outcomes
